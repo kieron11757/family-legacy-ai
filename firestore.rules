@@ -1,0 +1,150 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    function memberPath(familyID) {
+      return /databases/$(database)/documents/familyGroups/$(familyID)/members/$(request.auth.uid);
+    }
+
+    function isMember(familyID) {
+      return signedIn() && exists(memberPath(familyID));
+    }
+
+    function role(familyID) {
+      return get(memberPath(familyID)).data.role;
+    }
+
+    function canReadFamily(familyID) {
+      return isMember(familyID);
+    }
+
+    function canWriteFamily(familyID) {
+      return isMember(familyID) && (role(familyID) == 'owner' || role(familyID) == 'editor');
+    }
+
+    function canAdminFamily(familyID) {
+      return isMember(familyID) && role(familyID) == 'owner';
+    }
+
+    function inviteVisible() {
+      return signedIn() && (
+        resource.data.email == request.auth.token.email ||
+        resource.data.createdByUid == request.auth.uid
+      );
+    }
+
+    function inviteCreatable() {
+      return signedIn()
+        && request.resource.data.keys().hasOnly([
+          'familyID',
+          'familyName',
+          'email',
+          'role',
+          'status',
+          'createdByUid',
+          'createdAt',
+          'expiresAt'
+        ])
+        && request.resource.data.keys().hasAll([
+          'familyID',
+          'familyName',
+          'email',
+          'role',
+          'status',
+          'createdByUid',
+          'createdAt',
+          'expiresAt'
+        ])
+        && request.resource.data.createdByUid == request.auth.uid
+        && request.resource.data.role in ['owner', 'editor', 'viewer']
+        && request.resource.data.status == 'pending'
+        && canWriteFamily(request.resource.data.familyID)
+        && request.resource.data.createdAt is timestamp
+        && request.resource.data.expiresAt is timestamp;
+    }
+
+    function inviteCoreFieldsUnchanged() {
+      return request.resource.data.familyID == resource.data.familyID
+        && request.resource.data.familyName == resource.data.familyName
+        && request.resource.data.email == resource.data.email
+        && request.resource.data.role == resource.data.role
+        && request.resource.data.createdByUid == resource.data.createdByUid
+        && request.resource.data.createdAt == resource.data.createdAt
+        && request.resource.data.expiresAt == resource.data.expiresAt;
+    }
+
+    function inviteUpdateShapeValid() {
+      return request.resource.data.keys().hasOnly([
+        'familyID',
+        'familyName',
+        'email',
+        'role',
+        'status',
+        'createdByUid',
+        'createdAt',
+        'expiresAt',
+        'acceptedAt',
+        'acceptedByUid',
+        'revokedAt',
+        'revokedByUid',
+        'expiredAt'
+      ]);
+    }
+
+    function inviteAcceptedByRecipient() {
+      return resource.data.status == 'pending'
+        && request.resource.data.status == 'accepted'
+        && resource.data.email == request.auth.token.email
+        && request.resource.data.acceptedByUid == request.auth.uid
+        && request.resource.data.acceptedAt is timestamp;
+    }
+
+    function inviteRevokedByCreator() {
+      return resource.data.status == 'pending'
+        && request.resource.data.status == 'revoked'
+        && resource.data.createdByUid == request.auth.uid
+        && request.resource.data.revokedByUid == request.auth.uid
+        && request.resource.data.revokedAt is timestamp;
+    }
+
+    function inviteExpiredAfterDeadline() {
+      return resource.data.status == 'pending'
+        && resource.data.expiresAt <= request.time
+        && request.resource.data.status == 'expired'
+        && request.resource.data.expiredAt is timestamp;
+    }
+
+    match /familyGroups/{familyID} {
+      allow read: if canReadFamily(familyID);
+      allow create: if signedIn() && request.resource.data.ownerUid == request.auth.uid;
+      allow update, delete: if canAdminFamily(familyID);
+    }
+
+    match /familyGroups/{familyID}/members/{uid} {
+      allow read: if canReadFamily(familyID);
+      allow create, update, delete: if canAdminFamily(familyID);
+    }
+
+    match /familyVaults/{familyID} {
+      allow read: if canReadFamily(familyID);
+      allow write: if canWriteFamily(familyID);
+    }
+
+    match /userMemberships/{uid} {
+      allow read, write: if signedIn() && request.auth.uid == uid;
+    }
+
+    match /familyInvites/{inviteCode} {
+      allow create: if inviteCreatable();
+      allow read: if inviteVisible();
+      allow update: if inviteVisible()
+        && inviteUpdateShapeValid()
+        && inviteCoreFieldsUnchanged()
+        && (inviteAcceptedByRecipient() || inviteRevokedByCreator() || inviteExpiredAfterDeadline());
+      allow delete: if false;
+    }
+  }
+}

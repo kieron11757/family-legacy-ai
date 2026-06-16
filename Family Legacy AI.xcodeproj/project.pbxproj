@@ -178,7 +178,7 @@
 				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
 				GCC_WARN_UNUSED_FUNCTION = YES;
 				GCC_WARN_UNUSED_VARIABLE = YES;
-				IPHONEOS_DEPLOYMENT_TARGET = 26.4;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
 				LOCALIZATION_PREFERS_STRING_CATALOGS = YES;
 				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
 				MTL_FAST_MATH = YES;
@@ -236,7 +236,7 @@
 				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
 				GCC_WARN_UNUSED_FUNCTION = YES;
 				GCC_WARN_UNUSED_VARIABLE = YES;
-				IPHONEOS_DEPLOYMENT_TARGET = 26.4;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
 				LOCALIZATION_PREFERS_STRING_CATALOGS = YES;
 				MTL_ENABLE_DEBUG_INFO = NO;
 				MTL_FAST_MATH = YES;
@@ -255,7 +255,13 @@
 				CURRENT_PROJECT_VERSION = 1;
 				DEVELOPMENT_TEAM = 5RZP9ZL847;
 				ENABLE_PREVIEWS = YES;
+				FIREBASE_API_KEY = YOUR_FIREBASE_API_KEY;
+				FIREBASE_PROJECT_ID = YOUR_FIREBASE_PROJECT_ID;
 				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_KEY_FIREBASE_API_KEY = "$(FIREBASE_API_KEY)";
+				INFOPLIST_KEY_FIREBASE_PROJECT_ID = "$(FIREBASE_PROJECT_ID)";
+				INFOPLIST_KEY_NSMicrophoneUsageDescription = "Family Legacy AI uses microphone access when needed for voice memory features.";
+				INFOPLIST_KEY_NSSpeechRecognitionUsageDescription = "Family Legacy AI uses speech recognition to transcribe voice memories for search and questions.";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
@@ -287,7 +293,13 @@
 				CURRENT_PROJECT_VERSION = 1;
 				DEVELOPMENT_TEAM = 5RZP9ZL847;
 				ENABLE_PREVIEWS = YES;
+				FIREBASE_API_KEY = YOUR_FIREBASE_API_KEY;
+				FIREBASE_PROJECT_ID = YOUR_FIREBASE_PROJECT_ID;
 				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_KEY_FIREBASE_API_KEY = "$(FIREBASE_API_KEY)";
+				INFOPLIST_KEY_FIREBASE_PROJECT_ID = "$(FIREBASE_PROJECT_ID)";
+				INFOPLIST_KEY_NSMicrophoneUsageDescription = "Family Legacy AI uses microphone access when needed for voice memory features.";
+				INFOPLIST_KEY_NSSpeechRecognitionUsageDescription = "Family Legacy AI uses speech recognition to transcribe voice memories for search and questions.";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;

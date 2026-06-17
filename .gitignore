@@ -1,0 +1,7 @@
+# Firebase local/debug artifacts
+firebase-debug.log
+firebase-debug.*.log
+
+# Functions dependencies/build output
+backend/functions/node_modules/
+backend/functions/lib/

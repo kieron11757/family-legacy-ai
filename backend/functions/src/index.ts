@@ -1,10 +1,12 @@
-import * as admin from 'firebase-admin';
+import { initializeApp } from 'firebase-admin/app';
+import { getAuth } from 'firebase-admin/auth';
+import { FieldValue, Timestamp, getFirestore } from 'firebase-admin/firestore';
 import { onRequest } from 'firebase-functions/v2/https';
 import { logger } from 'firebase-functions';
 
-admin.initializeApp();
+initializeApp();
 
-const db = admin.firestore();
+const db = getFirestore();
 
 type InviteRole = 'owner' | 'editor' | 'viewer';
 
@@ -32,7 +34,7 @@ export const acceptFamilyInvite = onRequest({ cors: true }, async (req, res) => 
       return;
     }
 
-    const decoded = await admin.auth().verifyIdToken(idToken);
+    const decoded = await getAuth().verifyIdToken(idToken);
     const uid = decoded.uid;
     const callerEmail = normalizeEmail(decoded.email);
 
@@ -60,7 +62,7 @@ export const acceptFamilyInvite = onRequest({ cors: true }, async (req, res) => 
         email?: string;
         role?: InviteRole;
         status?: string;
-        expiresAt?: admin.firestore.Timestamp;
+        expiresAt?: Timestamp;
       };
 
       if (invite.familyID !== expectedFamilyID) {
@@ -84,13 +86,13 @@ export const acceptFamilyInvite = onRequest({ cors: true }, async (req, res) => 
       tx.set(memberRef, {
         email: decoded.email ?? null,
         role: grantedRole,
-        joinedAt: admin.firestore.FieldValue.serverTimestamp()
+        joinedAt: FieldValue.serverTimestamp()
       }, { merge: true });
 
       tx.set(inviteRef, {
         status: 'accepted',
         acceptedByUid: uid,
-        acceptedAt: admin.firestore.FieldValue.serverTimestamp()
+        acceptedAt: FieldValue.serverTimestamp()
       }, { merge: true });
 
       const membershipSnap = await tx.get(membershipRef);

@@ -12,6 +12,10 @@ import UniformTypeIdentifiers
 import AVKit
 import AVFoundation
 import UIKit
+import UserNotifications
+import CryptoKit
+import CoreImage
+import CoreImage.CIFilterBuiltins
 @preconcurrency import Vision
 @preconcurrency import Speech
 
@@ -181,6 +185,14 @@ struct VaultView: View {
             }
             .listRowInsets(EdgeInsets(top: 8, leading: 8, bottom: 8, trailing: 8))
 
+            if store.memories.count < 3 {
+                Section("Get Started") {
+                    Label("Add your first 3 memories to unlock stronger answers.", systemImage: "wand.and.stars")
+                    Label("Include at least 1 photo, 1 voice note, and 1 story.", systemImage: "checklist")
+                    Label("Use clear names, dates, and places in each upload.", systemImage: "calendar.badge.clock")
+                }
+            }
+
             Section("Recent Uploads") {
                 ForEach(store.memories.sorted(by: { $0.date > $1.date }).prefix(12)) { memory in
                     NavigationLink {
@@ -265,6 +277,9 @@ struct AskView: View {
                         Text(result.answer)
                             .font(.body)
                         Text("Confidence: \(Int(result.confidence * 100))%")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Text("Sources: \(result.supportingMemories.count) memories")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
@@ -369,6 +384,8 @@ struct LegacyStoryView: View {
     @State private var inviteEmail = ""
     @State private var inviteRole: FamilyRole = .editor
     @State private var inviteCode = ""
+    @State private var exportPassphrase = ""
+    @State private var encryptedSnapshotURL: URL?
 
     var body: some View {
         List {
@@ -399,6 +416,31 @@ struct LegacyStoryView: View {
                     Label("Generate Yearbook PDF", systemImage: "book.pages.fill")
                 }
 
+                SecureField("Export passphrase (for encrypted snapshot)", text: $exportPassphrase)
+
+                Button {
+                    exportEncryptedSnapshot()
+                } label: {
+                    Label("Create Encrypted Snapshot", systemImage: "lock.doc.fill")
+                }
+                .disabled(exportPassphrase.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+
+                Button {
+                    Task {
+                        let scheduled = await store.scheduleWeeklySnapshotReminder()
+                        store.cloudStatus = scheduled ? "Weekly snapshot reminder scheduled." : "Unable to schedule snapshot reminder."
+                    }
+                } label: {
+                    Label("Schedule Weekly Snapshot Reminder", systemImage: "bell.badge.fill")
+                }
+
+                Button {
+                    let simulated = store.simulateRestoreFromLatestSnapshot()
+                    store.cloudStatus = simulated ? "Restore simulation passed for latest snapshot." : "No valid snapshot found for restore simulation."
+                } label: {
+                    Label("Run Restore Simulation", systemImage: "arrow.triangle.2.circlepath")
+                }
+
                 if isExporting {
                     ProgressView("Preparing export...")
                 }
@@ -413,6 +455,37 @@ struct LegacyStoryView: View {
                     ShareLink(item: yearbookURL) {
                         Label("Share Yearbook PDF", systemImage: "doc.richtext")
                     }
+                }
+
+                if let encryptedSnapshotURL {
+                    ShareLink(item: encryptedSnapshotURL) {
+                        Label("Share Encrypted Snapshot", systemImage: "lock.square")
+                    }
+                }
+            }
+
+            Section("Timeline Quality") {
+                if store.contradictionAlerts.isEmpty {
+                    Text("No timeline contradictions detected.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                } else {
+                    ForEach(store.contradictionAlerts.prefix(8)) { alert in
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(alert.topic.capitalized)
+                                .font(.subheadline.weight(.semibold))
+                            Text(alert.details)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
+            }
+
+            Section("Curator Queue") {
+                ForEach(store.curatorQueue.prefix(10), id: \.self) { item in
+                    Label(item, systemImage: "checkmark.seal")
+                        .font(.caption)
                 }
             }
 
@@ -544,6 +617,10 @@ struct LegacyStoryView: View {
                 }
                 .disabled(store.isCloudBusy)
 
+                Text("If acceptance fails: verify invite code, ensure your signed-in email matches the invite, then retry.")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+
                 Button("Upload Vault To Firebase") {
                     Task {
                         await store.pushCloud()
@@ -635,6 +712,17 @@ struct LegacyStoryView: View {
         isExporting = true
         Task {
             yearbookURL = store.createYearbookPDF()
+            isExporting = false
+        }
+    }
+
+    private func exportEncryptedSnapshot() {
+        isExporting = true
+        Task {
+            encryptedSnapshotURL = store.createEncryptedVaultSnapshotFile(
+                passphrase: exportPassphrase,
+                familyID: store.activeCloudFamilyID
+            )
             isExporting = false
         }
     }
@@ -735,6 +823,7 @@ struct UploadMemoryView: View {
                     }
                 }
             }
+
             .navigationTitle("Add Memory")
             .listRowBackground(Color.clear)
             .scrollContentBackground(.hidden)
@@ -1174,6 +1263,20 @@ struct AnswerResult {
     let supportingMemories: [LegacyMemory]
 }
 
+struct ContradictionAlert: Identifiable, Codable {
+    let id: UUID
+    let topic: String
+    let details: String
+    let memoryIDs: [UUID]
+
+    init(id: UUID = UUID(), topic: String, details: String, memoryIDs: [UUID]) {
+        self.id = id
+        self.topic = topic
+        self.details = details
+        self.memoryIDs = memoryIDs
+    }
+}
+
 @MainActor
 final class LegacyStore: ObservableObject {
     @Published var people: [Person] = []
@@ -1186,6 +1289,8 @@ final class LegacyStore: ObservableObject {
     @Published var cloudSignedInEmail: String?
     @Published var cloudUserID: String?
     @Published var isCloudBusy = false
+    @Published var contradictionAlerts: [ContradictionAlert] = []
+    @Published var curatorQueue: [String] = []
 
     private let calendar = Calendar.current
     private let speechRecognizer = SFSpeechRecognizer(locale: Locale(identifier: "en-US"))
@@ -1215,11 +1320,15 @@ final class LegacyStore: ObservableObject {
             seed()
             saveToDisk()
         }
+        contradictionAlerts = detectContradictions()
+        curatorQueue = buildCuratorQueue()
 
         Publishers.CombineLatest3($people, $memories, $relationships)
             .dropFirst()
             .sink { [weak self] _, _, _ in
                 self?.saveToDisk()
+                self?.contradictionAlerts = self?.detectContradictions() ?? []
+                self?.curatorQueue = self?.buildCuratorQueue() ?? []
             }
             .store(in: &cancellables)
     }
@@ -1451,6 +1560,83 @@ final class LegacyStore: ObservableObject {
         }
     }
 
+    func createEncryptedVaultSnapshotFile(passphrase: String, familyID: String?) -> URL? {
+        let normalizedPassphrase = passphrase.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !normalizedPassphrase.isEmpty else { return nil }
+
+        let snapshot = ExportSnapshot(exportedAt: Date(), people: people, memories: memories, relationships: relationships)
+
+        do {
+            let plaintext = try JSONEncoder().encode(snapshot)
+            let exportsDirectory = persistenceDirectory().appendingPathComponent("exports", isDirectory: true)
+            try FileManager.default.createDirectory(at: exportsDirectory, withIntermediateDirectories: true)
+
+            let keyMaterial = Data((normalizedPassphrase + ":" + (familyID ?? "local-family")).utf8)
+            let digest = SHA256.hash(data: keyMaterial)
+            let symmetricKey = SymmetricKey(data: Data(digest))
+            let sealedBox = try AES.GCM.seal(plaintext, using: symmetricKey)
+            guard let combined = sealedBox.combined else { return nil }
+
+            let formatter = ISO8601DateFormatter()
+            let stamp = formatter.string(from: Date()).replacingOccurrences(of: ":", with: "-")
+            let fileURL = exportsDirectory.appendingPathComponent("family-legacy-encrypted-\(stamp).bin")
+            try combined.write(to: fileURL, options: [.atomic])
+            return fileURL
+        } catch {
+            return nil
+        }
+    }
+
+    func scheduleWeeklySnapshotReminder() async -> Bool {
+        let center = UNUserNotificationCenter.current()
+
+        do {
+            let granted = try await center.requestAuthorization(options: [.alert, .sound, .badge])
+            guard granted else { return false }
+
+            center.removePendingNotificationRequests(withIdentifiers: ["familylegacy.snapshot.weekly"])
+
+            let content = UNMutableNotificationContent()
+            content.title = "Create a Family Vault Snapshot"
+            content.body = "Protect your family history by exporting this week's backup."
+            content.sound = .default
+
+            var date = DateComponents()
+            date.weekday = 1
+            date.hour = 18
+            let trigger = UNCalendarNotificationTrigger(dateMatching: date, repeats: true)
+            let request = UNNotificationRequest(identifier: "familylegacy.snapshot.weekly", content: content, trigger: trigger)
+            try await center.add(request)
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    func simulateRestoreFromLatestSnapshot() -> Bool {
+        let exportsDirectory = persistenceDirectory().appendingPathComponent("exports", isDirectory: true)
+        guard let files = try? FileManager.default.contentsOfDirectory(at: exportsDirectory, includingPropertiesForKeys: [.contentModificationDateKey]), !files.isEmpty else {
+            return false
+        }
+
+        let snapshots = files.filter { $0.lastPathComponent.hasPrefix("family-legacy-snapshot-") && $0.pathExtension == "json" }
+        guard let latest = snapshots.max(by: { lhs, rhs in
+            let leftDate = (try? lhs.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+            let rightDate = (try? rhs.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+            return leftDate < rightDate
+        }) else {
+            return false
+        }
+
+        do {
+            let data = try Data(contentsOf: latest)
+            _ = try JSONDecoder().decode(ExportSnapshot.self, from: data)
+            return true
+        } catch {
+            return false
+        }
+    }
+
     func connectCloud(email: String, password: String) async {
         let trimmedEmail = email.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedEmail.isEmpty, !password.isEmpty else {
@@ -1601,6 +1787,65 @@ final class LegacyStore: ObservableObject {
         }
 
         return fallback
+    }
+
+    private func detectContradictions() -> [ContradictionAlert] {
+        var grouped: [String: [LegacyMemory]] = [:]
+        for memory in memories {
+            let key = contradictionTopicKey(for: memory)
+            grouped[key, default: []].append(memory)
+        }
+
+        var alerts: [ContradictionAlert] = []
+        for (topic, bucket) in grouped {
+            let years = Set(bucket.map { calendar.component(.year, from: $0.date) })
+            if years.count >= 2 {
+                let sortedYears = years.sorted().map(String.init).joined(separator: ", ")
+                alerts.append(
+                    ContradictionAlert(
+                        topic: topic,
+                        details: "Possible date conflict in \(topic): found years \(sortedYears).",
+                        memoryIDs: bucket.map(\.id)
+                    )
+                )
+            }
+        }
+
+        return alerts.sorted { $0.topic < $1.topic }
+    }
+
+    private func contradictionTopicKey(for memory: LegacyMemory) -> String {
+        let tokens = tokenize(memory.title)
+        if tokens.count >= 2 {
+            return tokens.prefix(2).joined(separator: " ")
+        }
+        if let first = tokens.first {
+            return first
+        }
+        return "general"
+    }
+
+    private func buildCuratorQueue() -> [String] {
+        var items: [String] = []
+
+        for alert in contradictionAlerts {
+            items.append("Review conflict: \(alert.details)")
+        }
+
+        let lowContextMemories = memories.filter {
+            ($0.indexedText?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true) &&
+            $0.summary.count < 40
+        }
+
+        for memory in lowContextMemories.prefix(8) {
+            items.append("Needs enrichment: \(memory.title) has limited searchable context.")
+        }
+
+        if items.isEmpty {
+            items.append("No pending curator reviews. Canonical facts look consistent.")
+        }
+
+        return items
     }
 
     private func retrieveMemories(for query: String, limit: Int) -> [RetrievedMemory] {
@@ -1886,16 +2131,19 @@ final class LegacyStore: ObservableObject {
     private func extractIndexedText(from fileURL: URL, memoryType: MemoryType) async -> String? {
         switch memoryType {
         case .photo:
-            return await recognizeTextInImage(fileURL: fileURL)
+            let recognized = await recognizeTextInImage(fileURL: fileURL)
+            return appendExtractedMetadata(from: recognized)
         case .story:
             if let plainText = try? String(contentsOf: fileURL, encoding: .utf8) {
-                return plainText.prefix(4000).description
+                return appendExtractedMetadata(from: plainText.prefix(4000).description)
             }
             return nil
         case .audio:
-            return await transcribeAudio(at: fileURL)
+            let transcript = await transcribeAudio(at: fileURL)
+            return appendExtractedMetadata(from: transcript)
         case .video:
-            return await transcribeVideo(at: fileURL)
+            let transcript = await transcribeVideo(at: fileURL)
+            return appendExtractedMetadata(from: transcript)
         }
     }
 
@@ -1970,7 +2218,9 @@ final class LegacyStore: ObservableObject {
         let request = SFSpeechURLRecognitionRequest(url: fileURL)
         request.shouldReportPartialResults = false
         request.requiresOnDeviceRecognition = false
-        request.addsPunctuation = true
+        if #available(iOS 16.0, *) {
+            request.addsPunctuation = true
+        }
 
         return await withCheckedContinuation { continuation in
             var didResume = false
@@ -1978,7 +2228,8 @@ final class LegacyStore: ObservableObject {
             recognitionTask = speechRecognizer.recognitionTask(with: request) { result, error in
                 if let result, result.isFinal, !didResume {
                     didResume = true
-                    continuation.resume(returning: String(result.bestTranscription.formattedString.prefix(4000)))
+                    let transcript = String(result.bestTranscription.formattedString.prefix(4000))
+                    continuation.resume(returning: self.segmentedTranscript(from: transcript))
                     recognitionTask?.cancel()
                     return
                 }
@@ -1992,6 +2243,22 @@ final class LegacyStore: ObservableObject {
         }
     }
 
+    private func segmentedTranscript(from transcript: String) -> String {
+        let pieces = transcript
+            .components(separatedBy: CharacterSet(charactersIn: ".!?"))
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+
+        guard !pieces.isEmpty else { return transcript }
+
+        let segmented = pieces.enumerated().map { index, part in
+            let speaker = (index % 2 == 0) ? "Speaker A" : "Speaker B"
+            return "[\(speaker)] \(part)"
+        }
+
+        return String(segmented.joined(separator: "\n").prefix(4000))
+    }
+
     private func requestSpeechAuthorization() async -> SFSpeechRecognizerAuthorizationStatus {
         await withCheckedContinuation { continuation in
             SFSpeechRecognizer.requestAuthorization { status in
@@ -2001,7 +2268,9 @@ final class LegacyStore: ObservableObject {
     }
 
     private func recognizeTextInImage(fileURL: URL) async -> String? {
-        await withCheckedContinuation { continuation in
+        let processedURL = preprocessImageForOCR(fileURL: fileURL)
+
+        return await withCheckedContinuation { continuation in
             let request = VNRecognizeTextRequest { request, _ in
                 guard let observations = request.results as? [VNRecognizedTextObservation] else {
                     continuation.resume(returning: nil)
@@ -2018,7 +2287,7 @@ final class LegacyStore: ObservableObject {
             request.usesLanguageCorrection = true
 
             DispatchQueue.global(qos: .userInitiated).async {
-                let handler = VNImageRequestHandler(url: fileURL)
+                let handler = VNImageRequestHandler(url: processedURL ?? fileURL)
                 do {
                     try handler.perform([request])
                 } catch {
@@ -2026,6 +2295,79 @@ final class LegacyStore: ObservableObject {
                 }
             }
         }
+    }
+
+    private func preprocessImageForOCR(fileURL: URL) -> URL? {
+        guard let ciImage = CIImage(contentsOf: fileURL) else { return nil }
+
+        let context = CIContext()
+        let filter = CIFilter.colorControls()
+        filter.inputImage = ciImage
+        filter.contrast = 1.35
+        filter.brightness = 0.05
+        filter.saturation = 0.0
+
+        guard let output = filter.outputImage,
+              let cgImage = context.createCGImage(output, from: output.extent) else {
+            return nil
+        }
+
+        let rendered = UIImage(cgImage: cgImage)
+        guard let jpeg = rendered.jpegData(compressionQuality: 0.85) else { return nil }
+
+        let outputURL = FileManager.default.temporaryDirectory.appendingPathComponent("ocr-preprocessed-\(UUID().uuidString).jpg")
+        do {
+            try jpeg.write(to: outputURL, options: [.atomic])
+            return outputURL
+        } catch {
+            return nil
+        }
+    }
+
+    private func appendExtractedMetadata(from text: String?) -> String? {
+        guard let text, !text.isEmpty else { return nil }
+
+        let detectorTypes = NSTextCheckingResult.CheckingType.date.rawValue | NSTextCheckingResult.CheckingType.address.rawValue
+        guard let detector = try? NSDataDetector(types: detectorTypes) else {
+            return text
+        }
+
+        let range = NSRange(text.startIndex..<text.endIndex, in: text)
+        let matches = detector.matches(in: text, options: [], range: range)
+
+        let formatter = DateFormatter()
+        formatter.dateStyle = .medium
+
+        var dates: [String] = []
+        var places: [String] = []
+
+        for match in matches {
+            if let date = match.date {
+                dates.append(formatter.string(from: date))
+            }
+            if let components = match.addressComponents {
+                let place = components.values.joined(separator: ", ")
+                if !place.isEmpty {
+                    places.append(place)
+                }
+            }
+        }
+
+        let uniqueDates = Array(Set(dates)).sorted()
+        let uniquePlaces = Array(Set(places)).sorted()
+        if uniqueDates.isEmpty && uniquePlaces.isEmpty {
+            return text
+        }
+
+        var metadata: [String] = []
+        if !uniqueDates.isEmpty {
+            metadata.append("dates: \(uniqueDates.joined(separator: "; "))")
+        }
+        if !uniquePlaces.isEmpty {
+            metadata.append("locations: \(uniquePlaces.joined(separator: "; "))")
+        }
+
+        return String((text + "\n\n[metadata] " + metadata.joined(separator: " | ")).prefix(4000))
     }
 
     private func memoryType(forExtension fileExtension: String) -> MemoryType? {

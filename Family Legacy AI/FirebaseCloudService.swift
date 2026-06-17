@@ -33,16 +33,22 @@ struct FamilyInvite: Identifiable, Codable {
 private struct FirebaseSettings {
     let apiKey: String
     let projectID: String
+    let acceptInviteFunctionURL: String
 
     static func fromBundle() -> FirebaseSettings {
         let info = Bundle.main.infoDictionary
         let apiKey = (info?["FIREBASE_API_KEY"] as? String) ?? "YOUR_FIREBASE_API_KEY"
         let projectID = (info?["FIREBASE_PROJECT_ID"] as? String) ?? "YOUR_FIREBASE_PROJECT_ID"
-        return FirebaseSettings(apiKey: apiKey, projectID: projectID)
+        let functionURL = (info?["FIREBASE_ACCEPT_INVITE_FUNCTION_URL"] as? String) ?? ""
+        return FirebaseSettings(apiKey: apiKey, projectID: projectID, acceptInviteFunctionURL: functionURL)
     }
 
     var isConfigured: Bool {
         !apiKey.isEmpty && !projectID.isEmpty && !apiKey.contains("YOUR_") && !projectID.contains("YOUR_")
+    }
+
+    var hasInviteFunctionConfigured: Bool {
+        !acceptInviteFunctionURL.isEmpty && !acceptInviteFunctionURL.contains("YOUR_")
     }
 }
 
@@ -326,6 +332,10 @@ final class FirebaseCloudService: CloudSyncService {
             throw CloudSyncError.unauthenticated
         }
 
+        guard settings.hasInviteFunctionConfigured else {
+            throw CloudSyncError.serverError("Invite acceptance requires trusted backend configuration. Set FIREBASE_ACCEPT_INVITE_FUNCTION_URL in build settings.")
+        }
+
         guard
             let inviteDoc = try await getDocument(path: "familyInvites/\(code.uppercased())"),
             let fields = inviteDoc["fields"] as? [String: Any],
@@ -353,17 +363,7 @@ final class FirebaseCloudService: CloudSyncService {
             throw CloudSyncError.serverError("This invite is no longer pending.")
         }
 
-        try await patchDocument(path: "familyGroups/\(inviteFamilyID)/members/\(session.localID)", fields: [
-            "email": ["stringValue": session.email],
-            "role": ["stringValue": inviteRole.rawValue],
-            "joinedAt": ["timestampValue": ISO8601DateFormatter().string(from: Date())]
-        ])
-
-        try await patchDocument(path: "familyInvites/\(code.uppercased())", fields: [
-            "status": ["stringValue": "accepted"],
-            "acceptedAt": ["timestampValue": ISO8601DateFormatter().string(from: Date())],
-            "acceptedByUid": ["stringValue": session.localID]
-        ])
+        try await acceptInviteThroughTrustedBackend(code: code.uppercased(), expectedFamilyID: inviteFamilyID, expectedRole: inviteRole)
 
         var membership = try await getMembership()
         if !membership.familyIDs.contains(inviteFamilyID) {
@@ -372,6 +372,38 @@ final class FirebaseCloudService: CloudSyncService {
         membership.activeFamilyID = inviteFamilyID
         try await saveMembership(membership)
         activeFamilyID = inviteFamilyID
+    }
+
+    private func acceptInviteThroughTrustedBackend(code: String, expectedFamilyID: String, expectedRole: FamilyRole) async throws {
+        guard let session else {
+            throw CloudSyncError.unauthenticated
+        }
+
+        guard let endpoint = URL(string: settings.acceptInviteFunctionURL) else {
+            throw CloudSyncError.serverError("Invalid FIREBASE_ACCEPT_INVITE_FUNCTION_URL.")
+        }
+
+        var request = URLRequest(url: endpoint)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue("Bearer \(session.idToken)", forHTTPHeaderField: "Authorization")
+
+        let body: [String: Any] = [
+            "inviteCode": code,
+            "familyID": expectedFamilyID,
+            "role": expectedRole.rawValue
+        ]
+        request.httpBody = try JSONSerialization.data(withJSONObject: body)
+
+        let (data, response) = try await URLSession.shared.data(for: request)
+        guard let http = response as? HTTPURLResponse else {
+            throw CloudSyncError.serverError("Invalid backend response for invite acceptance.")
+        }
+
+        guard 200..<300 ~= http.statusCode else {
+            let text = String(data: data, encoding: .utf8) ?? ""
+            throw CloudSyncError.serverError("Trusted invite acceptance failed: \(text.isEmpty ? "HTTP \(http.statusCode)" : text)")
+        }
     }
 
     func revokeInvite(code: String) async throws {
